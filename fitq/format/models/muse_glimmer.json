@@ -88,6 +88,7 @@
   },
   "architecture": {
     "code_path": "decoder",
+    "supports_headless_backbone": true,
     "transformers_module": "transformers.models.muse_glimmer.modeling_muse_glimmer",
     "classes": {
       "layer": "MuseGlimmerTextDecoderLayer",

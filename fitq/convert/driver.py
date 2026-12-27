@@ -226,10 +226,25 @@ def main(argv=None):
     a.threads, a.read_threads = _thr_plan.torch_threads, _thr_plan.read_threads
     precision = fp32_ieee()
     from fitq.convert.families import load_arch
-    from fitq.convert.settings import for_model
+    from fitq.convert.settings import ModelSettings, for_model
     st = for_model(a.model, a.model_settings)
     apply_model_recipe(a, st, argv)
     kind_defaults(a, st, argv)
+    headless_desc = None
+    if a.preserve_sidecar and not a.headless_backbone:
+        raise SystemExit("--preserve-sidecar requires --headless-backbone")
+    if a.headless_backbone:
+        from fitq.headless import describe_source
+
+        if (a.rounding != "onesided" or a.hout or a.worker or a.expert_workers or a.vision != "omit"
+                or a.mtp != "omit" or a.low_disk or a.record_to or a.round_from or a.layers or a.with_ends or a.dense_only):
+            raise SystemExit("--headless-backbone requires a full single-device conversion with "
+                             "--rounding onesided --vision omit --mtp omit and no --hout or --low-disk-noresume")
+        try:
+            headless_desc = describe_source(Path(a.model), a.preserve_sidecar or (), settings=st)
+        except (OSError, KeyError, ValueError) as exc:
+            raise SystemExit(str(exc)) from None
+        st = ModelSettings({**st.doc, "architecture": {**st.arch, "headless_backbone": True}}, st.path)
     from fitq.convert.runtime.atomic import atomic_torch_save, atomic_write_json
     from fitq.convert.capture import (ExpertRecorder, HessianHooks, UpstreamTap, _mm32, accumulate_loop_etap,
                           cover_summary, drop_spill, format_coverage_warning, load_calls, merge_results, spill_dir)
@@ -306,12 +321,15 @@ def main(argv=None):
             raise SystemExit("--mtp-code: only with --mtp packed4")
         mtp_choice = ends_choice("mtp", a.mtp_code, a.kernel, starts=getattr(a, "starts", 1))
     mtp_choice = None if mtp_choice in ("exact", "asshipped", "omit") else mtp_choice   # CodeChoice or "plain8"
-    head_choice = ends_choice("head", a.head, a.kernel, starts=getattr(a, "starts", 1))
+    head_choice = "omit" if headless_desc else ends_choice("head", a.head, a.kernel, starts=getattr(a, "starts", 1))
     head_choice = None if head_choice == "plain8" else head_choice
     a.table_choice = ends_choice("table", a.table, a.kernel, starts=getattr(a, "starts", 1))
     a.embedding_choice = ends_choice("embedding", a.embedding, a.kernel, starts=getattr(a, "starts", 1))
     role_choice = role_choices(a, choice, st)
     rec = recipe_of(a, choice, st)
+    if headless_desc:
+        rec.update(head="omit", headless_backbone=headless_desc)
+        log("Headless backbone: causal input statistics; no output-side calibration")
     banner(rec)
     dev = a.device
     arch = load_arch(
@@ -382,7 +400,7 @@ def main(argv=None):
                 for k in names if (why := rows_refusal(arch.ck.info(k)["shape"][-1], c))]
     if rows_bad:
         raise SystemExit("; ".join(rows_bad[:4]) + (f" (+{len(rows_bad) - 4} more)" if len(rows_bad) > 4 else ""))
-    if head_choice not in ("int8row", "exact") and tables_out:
+    if head_choice not in ("int8row", "exact", "omit") and tables_out:
         hshape = arch.ck.info(arch.head_name)["shape"]
         if len(hshape) >= 2 and (int(hshape[0]) % 16 != 0 or int(hshape[1]) % 16 != 0):
             hlbl = "plain8" if head_choice is None else getattr(head_choice, "name", head_choice)
@@ -785,7 +803,7 @@ def main(argv=None):
     need_trunk = state["next"] <= last_app
     need_mtp_stream = bool(ends_too and arch.has_mtp and mtp_choice is not None
                            and not (work / "layers" / "MTP.pt").exists())
-    need_head_stream = bool(ends_too and head_choice not in ("int8row", "exact") and not _head_is_done())
+    need_head_stream = bool(ends_too and head_choice not in ("int8row", "exact", "omit") and not _head_is_done())
     need_streams = (need_trunk or need_mtp_stream or need_head_stream) and (not a.worker or a.capture_shards > 1)
     _elem_b = torch.empty((), dtype=arch.dtype).element_size()
     est_stream_bytes = (

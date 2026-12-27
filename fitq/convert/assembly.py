@@ -1158,6 +1158,9 @@ def assemble_and_write(
     stats = {k: {kk: vv for kk, vv in v.items() if kk != "sec"} for k, v in (state["stats"] | ends["stats"]).items()}
     if fp32_ieee(set_=False) != precision:
         raise SystemExit("fp32 precision settings changed during the conversion")
+    from fitq.headless import EXTENSION, publish_sidecars
+
+    headless_desc = rec.get(EXTENSION)
     meta = dict(converter=converter_version(), signature_inputs=state["inputs"], signature_sha256=sig,
                 recipe=rec, code=choice.describe(), model=model_id, text=pathfree(text), coverage=pathfree(cov),
                 hout=state["hout"], seeds={"rotation": a.seed, "hout_labels": a.hout_seed},
@@ -1171,7 +1174,9 @@ def assemble_and_write(
                          else None),
                 model_sums=model_sums,                         # checkpoint matched checksum record
                 **({"trim": trim} if trim else {}),            # cut checkpoint marker
-                source_files=source_files_meta(a.model))       # source files copied beside fitq_manifest.json
+                source_files=source_files_meta(a.model, exclude_files=tuple(headless_desc["sidecars"]) if headless_desc else ()))
+    if headless_desc:
+        meta["optional_extensions"] = {EXTENSION: headless_desc}
     meta["snapshot"] = a.format
     from fitq.convert.a8 import A8_BLOCK_SIZE_20
     meta["a8_block_size"] = A8_BLOCK_SIZE_20
@@ -1234,6 +1239,10 @@ def assemble_and_write(
                 atomic_write_bytes(folder / "config.json", v2_config_bytes)
                 check_source_files({"source_files": src_files}, str(folder), folder)
 
+        def _publish_companion() -> None:
+            publish_sidecars(Path(a.model), folder, headless_desc)
+
+        finish_kwargs = {"publish_companion": _publish_companion} if headless_desc else {}
         stats_extra = None
         if getattr(a, "text", None):
             tman = Path(a.text) / "manifest.json"
@@ -1460,7 +1469,7 @@ def assemble_and_write(
                         for tp in tparts:
                             put_file(w, tp, planned_files[tp])
                     w.put_many(exact_records(names_done))
-                    w.finish()
+                    w.finish(**finish_kwargs)
                 finally:
                     w.abort()
             else:
@@ -1488,7 +1497,7 @@ def assemble_and_write(
                         pool.put(main_records, delete_sources=(deletable if deletable else False))
                         log(f"write pool {pool.summary('put')}")
                         wstats = pool.stats
-                    w.finish()
+                    w.finish(**finish_kwargs)
                 finally:
                     w.abort()
         finally:

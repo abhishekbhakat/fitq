@@ -192,7 +192,7 @@ def _has_auto_map(model_dir: Path) -> bool:
     return False
 
 
-def source_files_meta(model_dir) -> dict:
+def source_files_meta(model_dir, *, exclude_files: tuple[str, ...] = ()) -> dict:
     """meta.source_files of a source model directory."""
     d = Path(model_dir)
     missing = [n for n in SOURCE_REQUIRED if not (d / n).is_file()]
@@ -204,8 +204,10 @@ def source_files_meta(model_dir) -> dict:
         )
     out = {n: _file_entry(d / n) for n in SOURCE_FILES if (d / n).is_file()}
     if _has_auto_map(d):
+        excluded = {name.casefold() for name in exclude_files}
         for p in sorted(d.iterdir()):
-            if p.is_file() and p.suffix == ".py" and re.fullmatch(r"[A-Za-z0-9_.\-]+", p.name) and p.name not in out:
+            if (p.name.casefold() not in excluded and p.is_file() and p.suffix == ".py"
+                    and re.fullmatch(r"[A-Za-z0-9_.\-]+", p.name) and p.name not in out):
                 out[p.name] = _file_entry(p)
     return out
 

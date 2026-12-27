@@ -1264,9 +1264,11 @@ class DirectWriter:
             put_exact_streams(self, pending, workers=workers, chunk_bytes=_STREAM_CHUNK_BYTES)
         return ordered
 
-    def finish(self) -> dict:
-        """Finalize shards, compute whole-shard SHA-256s, write index + manifest, and publish atomically."""
+    def finish(self, *, publish_companion=None) -> dict:
+        """Finalize shards and publish the manifest last, after any independent model companion."""
         self._require(_DirectPhase.WRITING, "finish")
+        if self._journal is not None and publish_companion is not None:
+            raise HxFormatError("independent companion publication does not support a low-disk journal")
         missing = sorted(set(self.entries) - self._put)
         if missing:
             raise HxFormatError(f"{len(missing)} planned tensor(s) never put, e.g. {missing[:3]}")
@@ -1352,6 +1354,8 @@ class DirectWriter:
             raise
 
         check_no_checkpoint_overwrite(folder, self.shards_meta)
+        if publish_companion is not None:
+            publish_companion()
         if self._journal is not None:
             self._journal.publish(self)
         else:

@@ -237,7 +237,8 @@ def test_convert_help_tiers_presets_shard_auto_lowbit_and_effort(tmp_path: Path,
     import re
     r_def = subprocess.run([sys.executable, "-m", "fitq", "convert", "--help"], capture_output=True, text=True)
     assert r_def.returncode == 0
-    for f in ("--bpw", "--size", "--personalize", "--fast-conversion", "--vision", "--heal", "--eval", "--calib", "--gpus", "--yes", "--help-all"):
+    for f in ("--bpw", "--size", "--personalize", "--fast-conversion", "--vision", "--heal", "--eval", "--calib",
+              "--gpus", "--yes", "--help-all", "--headless-backbone", "--preserve-sidecar"):
         assert f in r_def.stdout, f"Tier 1 flag {f} missing from default --help"
     for removed in (
         "--preset", "--mode", "--personal-data", "--text", "--vram", "--cards", "--context", "--format",
@@ -245,7 +246,9 @@ def test_convert_help_tiers_presets_shard_auto_lowbit_and_effort(tmp_path: Path,
     ):
         assert not re.search(rf"{re.escape(removed)}\b", r_def.stdout), f"Removed/hidden flag {removed} appeared in default --help"
     for adv_only in ("--shard-gb", "--max-expert-codes", "--width-map", "--low-disk-noresume", "--starts", "--head", "--mtp-code", "--seed"):
-        assert adv_only not in r_def.stdout, f"Advanced flag {adv_only} leaked into default --help"
+        assert not re.search(rf"{re.escape(adv_only)}(?![\w-])", r_def.stdout), (
+            f"Advanced flag {adv_only} leaked into default --help"
+        )
 
     r_all = subprocess.run([sys.executable, "-m", "fitq", "convert", "--help-all"], capture_output=True, text=True)
     assert r_all.returncode == 0

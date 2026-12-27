@@ -164,8 +164,12 @@ class FamilyAdapter(ABC):
             return bool(self.cfg.get("tie_word_embeddings", False) or (self.tc.get("tie_word_embeddings", False) if isinstance(self.tc, dict) else False))
         return bool(getattr(self.cfg, "tie_word_embeddings", False) or getattr(self.tc, "tie_word_embeddings", False))
 
-    def _resolve_head_name(self) -> str:
+    def _resolve_head_name(self) -> str | None:
         st = self.st
+        if st.arch.get("headless_backbone"):
+            if self.tied or self.ck.has(st.head_name):
+                raise ValueError(f"{self.path}: Headless backbone conversion requires no language-model head")
+            return None
         if self.ck.has(st.head_name):
             return st.head_name
         if not self.tied:
@@ -852,6 +856,8 @@ class FamilyAdapter(ABC):
         return self.norm(x.to(self.dev))
 
     def head_weight(self) -> torch.Tensor:
+        if self.head_name is None:
+            raise ValueError("Headless backbone conversion has no generation head; use input-only calibration")
         return self.ck.get(self.head_name)
 
     def logits(self, h: torch.Tensor, W: torch.Tensor) -> torch.Tensor:

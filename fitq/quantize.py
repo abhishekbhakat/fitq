@@ -266,6 +266,7 @@ def plan_signature(plan: dict) -> str:
     payload = {
         "model": str(Path(plan["model"]).resolve()),
         "model_settings": plan.get("model_settings"),
+        **({"headless_backbone": plan["headless_backbone"]} if "headless_backbone" in plan else {}),
         **({"fast_conversion": True} if plan.get("fast_conversion") else {}),
         **({"shard_gb": float(plan["shard_gb"])} if plan.get("shard_gb") else {}),
         **({"effort": plan.get("effort")} if plan.get("effort") is not None else {}),
@@ -622,6 +623,17 @@ def _build_plan_with_automap(a: argparse.Namespace) -> tuple[dict, dict | None]:
         else:
             stage_device = raw_device
 
+    headless_backbone = bool(getattr(a, "headless_backbone", False))
+    sidecars = getattr(a, "preserve_sidecar", None) or []
+    headless_desc = None
+    if sidecars and not headless_backbone:
+        raise QuantizeError("--preserve-sidecar requires --headless-backbone")
+    if headless_backbone:
+        incompatible = ("hout", "heal", "eval", "head", "personalize", "sensitivity", "low_disk")
+        if len(gpus) > 1 or any(getattr(a, k, None) for k in incompatible):
+            raise QuantizeError("--headless-backbone requires a single device and does not support "
+                                "--hout, --heal, --eval, --head, --personalize, --sensitivity or --low-disk-noresume")
+
     fitq_fmt = DEFAULT_FORMAT
     raw_starts = getattr(a, "starts", None)
 
@@ -630,6 +642,10 @@ def _build_plan_with_automap(a: argparse.Namespace) -> tuple[dict, dict | None]:
     except PlanError as e:
         raise QuantizeError(str(e)) from None
 
+    if headless_backbone:
+        if opts.get("sensitivity_method") not in (None, "auto", "fast"):
+            raise QuantizeError("--headless-backbone supports structural allocation only")
+        opts.update(vision="omit", drafter="omit", mtp="omit")
     fast_conversion = bool(opts.get("fast_conversion", False))
     starts = 1 if raw_starts is None else int(raw_starts)
     if starts not in (1, 2, 4):
@@ -740,7 +756,7 @@ def _build_plan_with_automap(a: argparse.Namespace) -> tuple[dict, dict | None]:
     parsed_text, text_is_prebuilt, used_default_text, used_bundled_default = _validate_text_inputs(a.text, a.domain_weights)
 
     try:
-        model_dir = resolve_model_dir(a.model, headers_only=a.dry_run)
+        model_dir = Path(a.model).resolve() if headless_backbone else resolve_model_dir(a.model, headers_only=a.dry_run)
     except PlanError as e:
         raise QuantizeError(str(e)) from None
     if not model_dir.is_dir() or not (model_dir / "config.json").is_file():
@@ -767,6 +783,13 @@ def _build_plan_with_automap(a: argparse.Namespace) -> tuple[dict, dict | None]:
         st = for_model(model_dir, opts["model_settings"])
     except SettingsError as e:
         raise QuantizeError(str(e)) from None
+    if headless_backbone:
+        from fitq.headless import describe_source
+
+        try:
+            headless_desc = describe_source(model_dir, sidecars, settings=st)
+        except (OSError, ValueError) as exc:
+            raise QuantizeError(str(exc)) from None
 
     out_dir = Path(a.out)
     out_res = out_dir.resolve()
@@ -915,7 +938,8 @@ def _build_plan_with_automap(a: argparse.Namespace) -> tuple[dict, dict | None]:
     # Rounding & effort: fuse H_out into fisher_sens on non-looped runs (both standard 256x4 and --fast-conversion 128x2
     # MoE), enabling 2-sided rounding with zero separate H_out pass. Non-Fisher MoE --fast-conversion stays one-sided.
     uses_fused_hout = bool(uses_fisher_sens and a.hout is None and (not is_looped))
-    rounding_mode = "onesided" if (fast_conversion and is_moe and a.hout is None and not uses_fused_hout) else "twosided"
+    rounding_mode = ("onesided" if headless_backbone or (fast_conversion and is_moe and a.hout is None and not uses_fused_hout)
+                     else "twosided")
     raw_effort = getattr(a, "effort", None)
     if raw_effort is not None:
         eff_effort: str | None = str(raw_effort).strip()
@@ -1191,6 +1215,10 @@ def _build_plan_with_automap(a: argparse.Namespace) -> tuple[dict, dict | None]:
         "--vision", _VISION_TO_DRIVER[opts["vision"]], "--mtp", driver_drafter_val,
         "--keep-work" if a.keep_work else "--defer-work-cleanup",
     ]
+    if headless_backbone:
+        conv_argv.append("--headless-backbone")
+        for name in headless_desc["sidecars"]:
+            conv_argv.extend(("--preserve-sidecar", name))
     if seed_explicit:
         conv_argv += ["--seed", str(seed_val)]
     conv_argv += ["--starts", str(starts)]
@@ -1367,6 +1395,7 @@ def _build_plan_with_automap(a: argparse.Namespace) -> tuple[dict, dict | None]:
 
     plan = {
         "format": "fitq-quantize-plan/2", "model": str(model_dir), "model_settings": st.name,
+        **({"headless_backbone": headless_desc} if headless_backbone else {}),
         "moe": is_moe, "looped": is_looped, "total_params": total_params,
         "fast_conversion": fast_conversion, "device": stage_device, "shard_gb": eff_shard_gb,
         "sensitivity_method": sens_method,
@@ -1478,6 +1507,11 @@ def parser(*, show_all: bool = False) -> argparse.ArgumentParser:
                         help="Run optional +0 B accuracy healing after conversion (off by default)")
     g_core.add_argument("--eval", action="store_true",
                         help="Auto-run held-out accuracy evaluation after conversion -> <out>/eval_report.json")
+    g_core.add_argument("--headless-backbone", action="store_true",
+                        help="Pack a local, indexed Muse Glimmer backbone with no generation head, vision or MTP; "
+                             "uses causal input calibration only")
+    g_core.add_argument("--preserve-sidecar", action="append", metavar="BASENAME",
+                        help="Preserve a root-level companion file byte for byte (repeatable; requires --headless-backbone)")
     g_core.add_argument("--calib", dest="text", action="append", default=None, metavar="FILE",
                         help="Custom general calibration data replacing the built-in 7-domain pack (repeatable)")
     p.add_argument("--text", dest="text", action="append", default=argparse.SUPPRESS, help=argparse.SUPPRESS)

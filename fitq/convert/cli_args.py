@@ -415,6 +415,10 @@ def parser():
                         "omit = omit all mtp.* tensors (for external drafters such as DFlash2)")
     p.add_argument("--mtp-code", default=None, type=ends_value("mtp"), metavar="CODE[:EFFORT]",
                    help="--mtp packed4: explicit code for the drafting block (equivalent to --mtp CODE[:EFFORT])")
+    p.add_argument("--headless-backbone", action="store_true",
+                   help="Pack a Muse Glimmer backbone with no generation head (requires one-sided rounding)")
+    p.add_argument("--preserve-sidecar", action="append", metavar="BASENAME",
+                   help="Preserve a root-level companion file byte for byte (repeatable; requires --headless-backbone)")
     p.add_argument("--head", default=DEFAULTS["head"], type=ends_value("head"),
                    metavar="plain8|int8row|exact|packed4|CODE[:EFFORT]",
                    help="output layer (lm_head): plain8 (default), int8row (non-rotated per-row int8; required for "

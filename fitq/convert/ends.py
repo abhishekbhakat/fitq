@@ -228,6 +228,17 @@ def work_head_chunks(arch, ctx, a, head_choice, store, head_cap_dir, sig: str, l
     return did
 
 
+def _append_embedding(arch, emb_rec, records: list, stats: dict, log) -> None:
+    if emb_rec is None:
+        emb_rec, _ = int8_rows(arch.st.embedding_name, arch.ck.get(arch.st.embedding_name))
+    records.append(emb_rec)
+    kind = getattr(emb_rec, "kind", "exact")
+    stats["embed_tokens"] = dict(role="embedding", shape=list(getattr(emb_rec, "shape", None) or emb_rec.tensor.shape),
+                                 **({} if kind == "int8row" else {"kind": kind}))
+    code = (emb_rec.code or {}).get("code") if kind == "packedrow" else None
+    log(f"  embedding: {kind}" + (f" ({code})" if code else ""))
+
+
 @torch.no_grad()
 def convert_ends(arch, stream, parity: int, ctx, a, log, head_choice=None, store=None, emb_rec=None,
                  *, head_cap_dir=None, sig: str | None = None, long_stream=None, long_bs: int = 1) -> dict:
@@ -241,6 +252,9 @@ def convert_ends(arch, stream, parity: int, ctx, a, log, head_choice=None, store
 
     dev = ctx.device
     records, stats = [], {}
+    if head_choice == "omit":
+        _append_embedding(arch, emb_rec, records, stats, log)
+        return {"records": records, "stats": stats}
     W = arch.head_weight()
     V, Din = W.shape
     if head_choice in ("int8row", "exact"):
@@ -252,14 +266,7 @@ def convert_ends(arch, stream, parity: int, ctx, a, log, head_choice=None, store
             log(f"  output layer: exact ({W.dtype}), shape [{V}, {Din}]")
         records.append(h_rec)
         stats["lm_head"] = dict(role="head", shape=[V, Din], kind=head_choice, tied=arch.tied, source=arch.head_name)
-        if emb_rec is None:   # the default: int8 rows
-            emb_rec, _ = int8_rows(arch.st.embedding_name, arch.ck.get(arch.st.embedding_name))
-        records.append(emb_rec)
-        ekind = getattr(emb_rec, "kind", "exact")
-        stats["embed_tokens"] = dict(role="embedding", shape=list(getattr(emb_rec, "shape", None) or emb_rec.tensor.shape),
-                                     **({} if ekind == "int8row" else {"kind": ekind}))
-        code = (emb_rec.code or {}).get("code") if ekind == "packedrow" else None
-        log(f"  embedding: {ekind}" + (f" ({code})" if code else ""))
+        _append_embedding(arch, emb_rec, records, stats, log)
         return {"records": records, "stats": stats}
     if V % 16 != 0 or Din % 16 != 0:
         hlbl = "plain8" if head_choice is None else getattr(head_choice, "name", head_choice)
@@ -368,12 +375,5 @@ def convert_ends(arch, stream, parity: int, ctx, a, log, head_choice=None, store
         records.append(PackedTensor(code=head_choice.describe(), states=codes, **common))
     what = "plain 8-bit" if kind == "plain8" else head_choice.name + " (packed)"
     log(f"  output layer: {what}, LDLQ on the head Hessian, proxy {st['proxy']:.4g}")
-    if emb_rec is None:   # the default: int8 rows
-        emb_rec, _ = int8_rows(arch.st.embedding_name, arch.ck.get(arch.st.embedding_name))
-    records.append(emb_rec)
-    kind = getattr(emb_rec, "kind", "exact")   # a TableRowsTensor's kind, or an ExactTensor (--embedding exact)
-    stats["embed_tokens"] = dict(role="embedding", shape=list(getattr(emb_rec, "shape", None) or emb_rec.tensor.shape),
-                                 **({} if kind == "int8row" else {"kind": kind}))
-    code = (emb_rec.code or {}).get("code") if kind == "packedrow" else None
-    log(f"  embedding: {kind}" + (f" ({code})" if code else ""))
+    _append_embedding(arch, emb_rec, records, stats, log)
     return {"records": records, "stats": stats}

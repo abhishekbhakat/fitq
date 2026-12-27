@@ -992,6 +992,21 @@ def verify_target(
             errors.append(str(e))
             folder_checks["source_files"] = "mismatch"
 
+    from fitq.headless import EXTENSION, verify_sidecars
+
+    extensions = meta.get("optional_extensions")
+    if isinstance(extensions, dict) and EXTENSION in extensions:
+        try:
+            reserved = {fitq_path.name.casefold(), *(s["file"].casefold() for s in shards_meta)}
+            if isinstance(source_files := meta.get("source_files"), dict):
+                reserved.update(n.casefold() for n in source_files)
+            verify_sidecars(folder if eff_require_folder_files else None, extensions[EXTENSION], reserved=reserved)
+            if eff_require_folder_files:
+                folder_checks["headless_sidecars"] = "verified"
+        except hx.HxFormatError as e:
+            errors.append(str(e))
+            folder_checks["headless_sidecars"] = "mismatch"
+
     # 4. Whole-manifest SHA-256 sidecar check / write (written only if 0 errors)
     sidecar_path = fitq_path.with_name(fitq_path.name + ".sha256")
     sidecar_status = "absent"
